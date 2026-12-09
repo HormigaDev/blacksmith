@@ -406,6 +406,11 @@ export default {
             port: 'Puerto del servicio',
             portHint: 'El servicio debe escuchar en 127.0.0.1:{port} (p. ej. con la variable PORT).',
             portInvalid: 'Un puerto entre 1024 y 65535.',
+            maxBodyMb: 'Tamaño máximo de subida (MiB)',
+            maxBodyMbPlaceholder: 'Por defecto',
+            maxBodyMbHint:
+                'Lo más grande que acepta nginx en una petición (archivos subidos). Vacío: el de la plantilla (10 MiB; 25 MiB en app).',
+            maxBodyMbInvalid: 'Un número entero entre {min} y {max}, o vacío.',
             portAgent: 'Ese puerto es el del agente: usa otro.',
             https: 'HTTPS con Let’s Encrypt',
             httpsHint: 'El dominio debe apuntar ya a este servidor y los puertos 80 y 443 estar abiertos.',
@@ -547,6 +552,19 @@ export default {
             saved: 'Despliegue guardado.',
             commandInvalid: 'Sin saltos de línea ni caracteres de control.',
             commandEmpty: 'El comando está vacío.',
+            sectionSafety: 'Seguridad del despliegue',
+            sectionSafetyHint: 'Qué pasa si una versión nueva falla y cuánto puede tardar la preparación.',
+            autoRollback: 'Volver atrás si no arranca',
+            autoRollbackHint:
+                'Si tras desplegar el servicio no sigue en marcha o, con un sitio, no acepta conexiones en su puerto en 60 s, se reactiva la versión anterior.',
+            rollbackCommand: 'Comando antes de volver atrás (opcional)',
+            rollbackCommandHint:
+                'Corre en la versión activa antes de reactivar la anterior, p. ej. para revertir migraciones. BLACKSMITH_TARGET_RELEASE tiene la ruta de la versión que vuelve.',
+            rollbackCommandPlaceholder: './bin/migrate to "$($BLACKSMITH_TARGET_RELEASE/bin/migrate latest)" --yes',
+            deployTimeout: 'Tiempo máximo de preparación (min)',
+            deployTimeoutHint:
+                'Si la preparación tarda más, se cancela. Compilar Rust en un VPS pequeño puede pedir 60–120.',
+            deployTimeoutInvalid: 'Un número entero de minutos entre {min} y {max}.',
         },
         list: {
             loading: 'Cargando servicios…',

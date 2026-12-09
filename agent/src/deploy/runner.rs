@@ -42,7 +42,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    spec::{BuildSpec, DeploySpec, DeployTask, is_release_id},
+    spec::{BuildSpec, DeploySpec, DeployTask, TARGET_RELEASE_ENV, is_release_id},
     units::SOURCE_ENV,
 };
 
@@ -202,6 +202,11 @@ pub fn deploy(state: &Path, credentials: &Path, source: &Path) -> io::Result<Str
                 )));
             }
             step!("==> Volviendo a la versión {id}");
+            if let (Some(command), Some(current)) = (&spec.rollback_command, &previous)
+                && current != &id
+            {
+                prepare_rollback(command, &releases.join(current), &release)?;
+            }
         }
         DeployTask::Build(build_spec) => {
             if release.exists() {
@@ -240,6 +245,29 @@ pub fn deploy(state: &Path, credentials: &Path, source: &Path) -> io::Result<Str
         &[id.as_str(), previous.as_deref().unwrap_or_default()],
     );
     Ok(id)
+}
+
+/// Ejecuta el comando de vuelta atrás en la versión activa `current` (sus binarios saben
+/// deshacer lo suyo, p. ej. las migraciones que trajo), con la ruta de `target` en
+/// [`TARGET_RELEASE_ENV`]. Corre como la preparación: mismo usuario, variables y sandbox.
+fn prepare_rollback(command: &str, current: &Path, target: &Path) -> io::Result<()> {
+    if !current.is_dir() {
+        // La activa ya no está (p. ej. la borró alguien a mano): no hay nada que deshacer.
+        step!("==> La versión activa ya no está en el servidor: se omite «{command}»");
+        return Ok(());
+    }
+    let target = std::path::absolute(target)?;
+    step!("==> Antes de volver: {command}");
+    run(Command::new(SH)
+        .arg("-c")
+        .arg(command)
+        .current_dir(current)
+        .env(TARGET_RELEASE_ENV, &target))
+    .map_err(|error| {
+        io::Error::other(format!(
+            "falló «{command}» ({error}): la versión activa no cambia"
+        ))
+    })
 }
 
 /// Id de la versión a la que apunta `app`, si hay.
@@ -660,6 +688,7 @@ mod tests {
         DeploySpec {
             release: new_release_id(),
             task: DeployTask::Build(build_spec(url, setup, start)),
+            rollback_command: None,
         }
     }
 
@@ -667,7 +696,55 @@ mod tests {
         DeploySpec {
             release: release.to_owned(),
             task: DeployTask::Activate,
+            rollback_command: None,
         }
+    }
+
+    /// El comando de vuelta atrás corre en la versión activa, sabe a cuál se vuelve y, si
+    /// falla, no se cambia de versión.
+    #[test]
+    fn comando_antes_de_volver_atras() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = origin(dir.path(), &[("app.sh", "echo hola")]);
+        let state = dir.path().join("estado");
+        let first = deploy_from(
+            &state,
+            &credentials(
+                dir.path(),
+                &spec(url.clone(), &["echo uno > v"], "sh app.sh"),
+            ),
+        )
+        .unwrap();
+        let second = deploy_from(
+            &state,
+            &credentials(dir.path(), &spec(url, &["echo dos > v"], "sh app.sh")),
+        )
+        .unwrap();
+        let with = |command: &str| DeploySpec {
+            rollback_command: Some(command.into()),
+            ..activate_spec(&first)
+        };
+
+        let error = deploy_from(&state, &credentials(dir.path(), &with("exit 3"))).unwrap_err();
+        assert!(
+            error.to_string().contains("la versión activa no cambia"),
+            "{error}"
+        );
+        assert_eq!(active(&state), second);
+
+        let log = dir.path().join("rollback.log");
+        let command = format!(
+            "echo \"$(cat v) -> $(cat \"${TARGET_RELEASE_ENV}/v\")\" > {}",
+            log.display()
+        );
+        deploy_from(&state, &credentials(dir.path(), &with(&command))).unwrap();
+        assert_eq!(active(&state), first);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "dos -> uno\n");
+
+        // Volver a la que ya está activa no ejecuta nada.
+        fs::remove_file(&log).unwrap();
+        deploy_from(&state, &credentials(dir.path(), &with(&command))).unwrap();
+        assert!(!log.exists());
     }
 
     /// Clon (si la tarea construye) y despliegue, como hacen las dos unidades.
@@ -857,6 +934,7 @@ mod tests {
         let wrong = DeploySpec {
             release: new_release_id(),
             task: DeployTask::Build(wrong),
+            rollback_command: None,
         };
         assert!(deploy_from(&state, &credentials(dir.path(), &wrong)).is_err());
         assert!(deploy_from(&state, &credentials(dir.path(), &spec(url, &[], "  "))).is_err());
@@ -899,6 +977,7 @@ mod tests {
                 publish_dir: Some(publish.into()),
                 ..build_spec(url.clone(), setup, "")
             }),
+            rollback_command: None,
         };
         let setup = [
             "mkdir -p dist/css && echo v1 > dist/index.html && echo x > dist/css/a.css",

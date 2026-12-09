@@ -23,6 +23,9 @@
         startCommand: '',
         publishDir: null,
         autoDeploy: true,
+        rollbackCommand: '',
+        autoRollback: true,
+        deployTimeoutMinutes: 30,
         updatedAt: null,
     };
     const defined: ServiceDeployment = {
@@ -30,6 +33,8 @@
         repository: { owner: 'acme', name: 'api', branch: 'main' },
         setupCommands: ['npm ci', 'npm run build'],
         startCommand: 'node dist/server.js',
+        rollbackCommand: './bin/migrate to "$($BLACKSMITH_TARGET_RELEASE/bin/migrate latest)" --yes',
+        deployTimeoutMinutes: 90,
     };
     const repositories = [
         {

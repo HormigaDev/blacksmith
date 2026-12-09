@@ -393,6 +393,24 @@ From the desktop client:
 Each deployment gets its own release directory. The previous release remains available for
 rollback when a new build or service start fails.
 
+Deployment safety options, per service:
+
+- **Maximum setup time** (5–180 minutes, 30 by default): a longer build is stopped and the
+  active release is untouched. Builds run with lower CPU, I/O and OOM priority than the running
+  services, so compiling on a small VPS does not starve them.
+- **Roll back if it does not start**: after a deployment the agent checks that the service stays
+  running (or, when its site has a port, accepts connections) within 60 seconds; otherwise it
+  returns to the previous release automatically.
+- **Command before rolling back**: runs in the active release before the previous one is
+  reactivated, e.g. to revert the database migrations the new release applied.
+  `BLACKSMITH_TARGET_RELEASE` holds the absolute path of the release being restored. If it fails,
+  the rollback is aborted and nothing changes.
+
+Sites that proxy to the service (`app`, `api`, `websocket`, `fullstack`) accept a **maximum upload
+size** (1–1024 MiB). Templates installed by an earlier version must use `{{max_body}}` in
+`client_max_body_size`; `deploy/nginx/install.sh` keeps customized templates, so update them by
+hand if needed.
+
 ### Updating
 
 Rebuild the agent and repeat the installs, which are idempotent:

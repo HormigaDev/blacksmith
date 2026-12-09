@@ -79,8 +79,19 @@ export interface ServiceDeployment {
     publishDir: string | null;
     /** Se despliega solo al recibir un push a su rama (webhook de GitHub). */
     autoDeploy: boolean;
+    /** Corre en la versión activa antes de volver a la anterior (p. ej. revertir migraciones). Vacío: ninguno. */
+    rollbackCommand: string;
+    /** Si el servicio no arranca tras un despliegue, se vuelve solo a la versión anterior. */
+    autoRollback: boolean;
+    /** Tiempo máximo de la preparación, en minutos. */
+    deployTimeoutMinutes: number;
     updatedAt: number | null;
 }
+
+/** Límites del tiempo de preparación (`shared::DEPLOY_TIMEOUT_*`), en minutos. */
+export const DEPLOY_TIMEOUT_DEFAULT_MINUTES = 30;
+export const DEPLOY_TIMEOUT_MIN_MINUTES = 5;
+export const DEPLOY_TIMEOUT_MAX_MINUTES = 180;
 
 /** `shared::UpdateDeployment`. */
 export interface UpdateDeployment {
@@ -90,6 +101,9 @@ export interface UpdateDeployment {
     startCommand: string;
     publishDir: string | null;
     autoDeploy: boolean;
+    rollbackCommand: string;
+    autoRollback: boolean;
+    deployTimeoutMinutes: number;
 }
 
 /** `shared::SiteTemplate`: tipo de proyecto (plantilla de nginx). */
@@ -113,7 +127,13 @@ export interface SiteConfig {
     email: string | null;
     /** Rutas hacia otros puertos, antes que la plantilla (p. ej. `/api/` → 3000). */
     routes: SiteRoute[];
+    /** Tamaño máximo de una petición (subidas), en MiB. `null`: el de la plantilla. */
+    maxBodyMb: number | null;
 }
+
+/** Límites de `SiteConfig.maxBodyMb` (`shared::MAX_BODY_MB_*`). */
+export const MAX_BODY_MB_MIN = 1;
+export const MAX_BODY_MB_MAX = 1024;
 
 /** `shared::SiteRoute`: prefijo de ruta que nginx reenvía a otro puerto local. */
 export interface SiteRoute {
@@ -144,8 +164,9 @@ export function parseSite(data: unknown): Site | null {
     if (data === null) return null;
     if (!isRecord(data)) fail('sitio');
     const { name, domains, port, https, email, tlsDetail, configPath, updatedAt } = data;
-    // Un agente anterior a las rutas no envía el campo.
+    // Un agente anterior a las rutas (o al tamaño máximo) no envía el campo.
     const routes = data.routes ?? [];
+    const maxBodyMb = data.maxBodyMb ?? null;
     const template = SITE_TEMPLATES.find((known) => known === data.template);
     const tls = TLS_STATUSES.find((known) => known === data.tls);
     if (
@@ -159,13 +180,27 @@ export function parseSite(data: unknown): Site | null {
         !(email === null || typeof email === 'string') ||
         !Array.isArray(routes) ||
         !routes.every(isSiteRoute) ||
+        !(maxBodyMb === null || (typeof maxBodyMb === 'number' && Number.isInteger(maxBodyMb))) ||
         !(tlsDetail === null || typeof tlsDetail === 'string') ||
         typeof configPath !== 'string' ||
         typeof updatedAt !== 'number'
     ) {
         fail('sitio');
     }
-    return { name, template, domains, port, https, email, routes, tls, tlsDetail, configPath, updatedAt };
+    return {
+        name,
+        template,
+        domains,
+        port,
+        https,
+        email,
+        routes,
+        maxBodyMb,
+        tls,
+        tlsDetail,
+        configPath,
+        updatedAt,
+    };
 }
 
 export const LOAD_STATES = ['loaded', 'not-found', 'bad-setting', 'error', 'masked', 'merged', 'stub'] as const;
@@ -396,8 +431,16 @@ export function parseServiceDeployment(data: unknown): ServiceDeployment {
     const { name, repository, access, workingDirectory, setupCommands, startCommand, publishDir, updatedAt } = data;
     // Un agente anterior no lo envía: era siempre manual.
     const autoDeploy = data.autoDeploy ?? false;
+    // Un agente anterior no envía estos: sin comando de vuelta atrás, con vuelta automática y 30 min.
+    const rollbackCommand = data.rollbackCommand ?? '';
+    const autoRollback = data.autoRollback ?? true;
+    const deployTimeoutMinutes = data.deployTimeoutMinutes ?? DEPLOY_TIMEOUT_DEFAULT_MINUTES;
     if (
         typeof autoDeploy !== 'boolean' ||
+        typeof rollbackCommand !== 'string' ||
+        typeof autoRollback !== 'boolean' ||
+        typeof deployTimeoutMinutes !== 'number' ||
+        !Number.isInteger(deployTimeoutMinutes) ||
         (access !== 'account' && access !== 'deployKey') ||
         !(publishDir === null || typeof publishDir === 'string') ||
         typeof name !== 'string' ||
@@ -430,6 +473,9 @@ export function parseServiceDeployment(data: unknown): ServiceDeployment {
         startCommand,
         publishDir,
         autoDeploy,
+        rollbackCommand,
+        autoRollback,
+        deployTimeoutMinutes,
         updatedAt,
     };
 }

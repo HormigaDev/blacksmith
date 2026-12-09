@@ -103,6 +103,8 @@ fn nginx_acepta_todas_las_plantillas() {
                     .serves_files()
                     .then(|| format!("/var/lib/blacksmith-apps/{service}/public/current")),
                 tls,
+                // Un tamaño propio en las que reenvían al servicio: así nginx -t valida el valor.
+                max_body_mb: template.proxies().then_some(64),
                 // Rutas hacia otros puertos en todas: una normal y una de WebSocket.
                 routes: vec![
                     SiteRoute {
@@ -207,6 +209,7 @@ fn la_unidad_privilegiada_solo_acepta_sitios_del_agente() {
                     port: 3001,
                     websocket: true,
                 }],
+                max_body_mb: None,
             };
             let body = render_body(&load(&templates_dir, template).unwrap(), &vars).unwrap();
             fs::write(

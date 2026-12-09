@@ -1226,7 +1226,12 @@ async fn modo_local_de_punta_a_punta() {
         Systemctl::new("/usr/bin/systemctl", Scope::User, Duration::from_secs(30)),
         paths.clone(),
     )
-    .with_clone_base(format!("file://{}/", repos.display()));
+    .with_clone_base(format!("file://{}/", repos.display()))
+    // El servicio de prueba se queda en marcha (`sleep`): con un segundo basta.
+    .with_health_check(agent::services::HealthCheck {
+        stable: Duration::from_secs(1),
+        deadline: Duration::from_secs(20),
+    });
 
     manager
         .set_deployment(
@@ -1242,6 +1247,7 @@ async fn modo_local_de_punta_a_punta() {
                 start_command: "sh app.sh".into(),
                 publish_dir: None,
                 auto_deploy: true,
+                ..Default::default()
             },
         )
         .await
@@ -1348,6 +1354,7 @@ async fn modo_local_de_punta_a_punta() {
         start_command: "sh app.sh".into(),
         publish_dir: None,
         auto_deploy: true,
+        ..Default::default()
     };
     manager
         .set_deployment(&slug, define("echo v2 > build.txt"))
@@ -1390,6 +1397,7 @@ async fn modo_local_de_punta_a_punta() {
                 start_command: "sh app.sh".into(),
                 publish_dir: None,
                 auto_deploy: true,
+                ..Default::default()
             },
         )
         .await;
@@ -1424,6 +1432,54 @@ async fn modo_local_de_punta_a_punta() {
         !paths.deployment_dir(&slug).join("deploy-key").exists(),
         "la copia de la llave sigue en disco"
     );
+
+    // Una versión que no arranca: el despliegue falla y se vuelve sola a la anterior, después
+    // de ejecutar el comando de vuelta atrás en la que falló (que sabe a cuál se vuelve).
+    let good_release = manager.status(&slug).await.unwrap().release.unwrap();
+    let runs_before = manager.deploy_runs(&slug).await.unwrap().len();
+    let mut broken = define("echo v4 > build.txt");
+    broken.access = shared::RepositoryAccess::DeployKey;
+    broken.start_command = "false".into();
+    broken.rollback_command =
+        r#"echo "$(cat build.txt)->$(cat "$BLACKSMITH_TARGET_RELEASE/build.txt")" > "$HOME/vuelta""#
+            .into();
+    manager.set_deployment(&slug, broken).await.unwrap();
+    manager.deploy(&slug).await.unwrap();
+    let mut runs = Vec::new();
+    for _ in 0..300 {
+        runs = manager.deploy_runs(&slug).await.unwrap();
+        if runs.len() == runs_before + 2
+            && runs
+                .iter()
+                .all(|run| run.status != shared::DeployStatus::Running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let (rollback, failed) = (&runs[0], &runs[1]);
+    assert_eq!(failed.status, shared::DeployStatus::Failed, "{runs:?}");
+    assert!(
+        failed
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("se vuelve sola")),
+        "{failed:?}"
+    );
+    assert_eq!(rollback.kind, shared::DeployKind::Rollback);
+    assert_eq!(
+        rollback.status,
+        shared::DeployStatus::Succeeded,
+        "{rollback:?}"
+    );
+    assert_eq!(rollback.release, good_release);
+    assert_eq!(
+        fs::read_to_string(paths.app_dir(&slug).join("vuelta")).unwrap(),
+        "v4->v3\n"
+    );
+    let status = manager.status(&slug).await.unwrap();
+    assert_eq!(status.release, Some(good_release));
+    assert_eq!(status.active_state, shared::ActiveState::Active);
 }
 
 /// Webhooks de GitHub: sin secreto no existen; con él, solo pasa lo firmado.

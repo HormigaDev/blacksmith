@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use shared::{Site, SiteConfig, SiteRoute, TlsStatus};
+use shared::{MAX_BODY_MB_MAX, MAX_BODY_MB_MIN, Site, SiteConfig, SiteRoute, TlsStatus};
 use tokio::sync::Mutex;
 
 use super::template::{self, SiteVars, TemplateError};
@@ -268,12 +268,23 @@ impl SiteManager {
             root,
             tls,
             routes: config.routes.clone(),
+            max_body_mb: config.max_body_mb,
         };
         let templates_dir = self.paths.nginx_templates_dir.clone();
         let template = config.template;
         let text = tokio::task::spawn_blocking(move || template::load(&templates_dir, template))
             .await
             .map_err(DbError::from)??;
+        // Una plantilla instalada antes de `{{max_body}}` ignoraría el tamaño del sitio sin avisar.
+        if config.max_body_mb.is_some() && !template::uses_variable(&text, "max_body") {
+            return Err(SiteError::Invalid(format!(
+                "la plantilla «{stem}» de {dir} no usa {{{{max_body}}}}, así que el tamaño máximo \
+                 no tendría efecto: actualícela con deploy/nginx/install.sh o cambie su \
+                 client_max_body_size por {{{{max_body}}}}",
+                stem = config.template.file_stem(),
+                dir = self.paths.nginx_templates_dir.display(),
+            )));
+        }
         let body = template::render_body(&text, &vars)?;
         // Una ruta con el mismo prefijo que un `location` de la plantilla (la del administrador,
         // que puede haberla editado) sería un duplicado: nginx -t lo rechazaría sin más detalle.
@@ -511,6 +522,15 @@ pub fn validate(
         Some(_) => return Err(invalid("correo electrónico inválido")),
     };
     let routes = validate_routes(config.routes, agent_port)?;
+    // Solo cuenta en las plantillas que reenvían peticiones al servicio (subidas).
+    let max_body_mb = match config.max_body_mb.filter(|_| config.template.proxies()) {
+        Some(mb) if !(MAX_BODY_MB_MIN..=MAX_BODY_MB_MAX).contains(&mb) => {
+            return Err(SiteError::Invalid(format!(
+                "tamaño máximo de subida entre {MAX_BODY_MB_MIN} y {MAX_BODY_MB_MAX} MiB"
+            )));
+        }
+        other => other,
+    };
     Ok(SiteConfig {
         template: config.template,
         domains,
@@ -518,6 +538,7 @@ pub fn validate(
         https: config.https,
         email,
         routes,
+        max_body_mb,
     })
 }
 
@@ -676,6 +697,7 @@ mod tests {
             https,
             email: None,
             routes: Vec::new(),
+            max_body_mb: None,
         }
     }
 
