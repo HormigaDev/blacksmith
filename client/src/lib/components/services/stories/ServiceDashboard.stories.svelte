@@ -69,6 +69,7 @@
         https: true,
         email: null,
         routes: [],
+        maxBodyMb: null,
         tls: 'active' as const,
         tlsDetail: null,
         configPath: '/var/lib/blacksmith/nginx/sites/api.conf',

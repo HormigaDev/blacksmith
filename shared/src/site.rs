@@ -75,7 +75,14 @@ pub struct SiteConfig {
     /// 3001 con WebSocket), además de lo que sirve la plantilla. Van antes que ella.
     #[serde(default)]
     pub routes: Vec<SiteRoute>,
+    /// Tamaño máximo de una petición (subidas), en MiB. Sin valor: el de la plantilla.
+    #[serde(default)]
+    pub max_body_mb: Option<u32>,
 }
+
+/// Límites de [`SiteConfig::max_body_mb`].
+pub const MAX_BODY_MB_MIN: u32 = 1;
+pub const MAX_BODY_MB_MAX: u32 = 1024;
 
 /// Una ruta del sitio hacia un puerto local: todo lo que empiece por `path` va a
 /// `127.0.0.1:<port>`, con la ruta completa (el prefijo no se quita).
@@ -138,6 +145,7 @@ mod tests {
                     port: 3001,
                     websocket: true,
                 }],
+                max_body_mb: Some(50),
             },
             tls: TlsStatus::Issuing,
             tls_detail: None,
@@ -147,6 +155,16 @@ mod tests {
         let json = serde_json::to_string(&site).unwrap();
         assert!(json.contains(r#""template":"fullstack""#), "{json}");
         assert!(json.contains(r#""tls":"issuing""#), "{json}");
+        assert!(json.contains(r#""maxBodyMb":50"#), "{json}");
         assert_eq!(serde_json::from_str::<Site>(&json).unwrap(), site);
+        // Un cliente anterior no lo envía: queda el de la plantilla.
+        let old = json.replace(r#","maxBodyMb":50"#, "");
+        assert_eq!(
+            serde_json::from_str::<Site>(&old)
+                .unwrap()
+                .config
+                .max_body_mb,
+            None
+        );
     }
 }

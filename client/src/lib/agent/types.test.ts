@@ -112,9 +112,21 @@ describe('parseServiceDeployment y parseServiceEnvironment', () => {
             startCommand: 'npm start',
             publishDir: null,
             autoDeploy: true,
+            rollbackCommand: './bin/migrate down --yes',
+            autoRollback: false,
+            deployTimeoutMinutes: 90,
             updatedAt: 1,
         };
         expect(parseServiceDeployment(deployment)).toEqual(deployment);
+        // Agente anterior: valores por defecto.
+        const { rollbackCommand: _r, autoRollback: _a, deployTimeoutMinutes: _t, ...legacy } = deployment;
+        expect(parseServiceDeployment(legacy)).toMatchObject({
+            rollbackCommand: '',
+            autoRollback: true,
+            deployTimeoutMinutes: 30,
+        });
+        expect(() => parseServiceDeployment({ ...deployment, deployTimeoutMinutes: '90' })).toThrow(TypeError);
+        expect(() => parseServiceDeployment({ ...deployment, autoRollback: 'sí' })).toThrow(TypeError);
         expect(parseServiceDeployment({ ...deployment, repository: null, updatedAt: null }).repository).toBeNull();
         expect(() => parseServiceDeployment({ ...deployment, setupCommands: [1] })).toThrow(TypeError);
         expect(() => parseServiceDeployment({ ...deployment, access: 'ssh' })).toThrow(TypeError);
@@ -129,6 +141,7 @@ describe('parseServiceDeployment y parseServiceEnvironment', () => {
             https: true,
             email: null,
             routes: [{ path: '/api/', port: 3000, websocket: false }],
+            maxBodyMb: 64,
             tls: 'issuing',
             tlsDetail: null,
             configPath: '/var/lib/blacksmith/nginx/sites/web.conf',
@@ -142,6 +155,10 @@ describe('parseServiceDeployment y parseServiceEnvironment', () => {
         // Agente sin rutas.
         const { routes: _routes, ...legacy } = site;
         expect(parseSite(legacy)?.routes).toEqual([]);
+        // Agente sin tamaño máximo.
+        const { maxBodyMb: _m, ...withoutBody } = site;
+        expect(parseSite(withoutBody)?.maxBodyMb).toBeNull();
+        expect(() => parseSite({ ...site, maxBodyMb: '64' })).toThrow(TypeError);
     });
 
     test('variables del servicio', () => {

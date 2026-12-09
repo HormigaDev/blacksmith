@@ -3,7 +3,9 @@
 //! (caracteres de control, saltos de línea, nombres de rama que git no acepta, rutas que salgan
 //! del repositorio…).
 
-use shared::{RepositoryRef, UpdateDeployment};
+use shared::{
+    DEPLOY_TIMEOUT_MAX_MINUTES, DEPLOY_TIMEOUT_MIN_MINUTES, RepositoryRef, UpdateDeployment,
+};
 
 pub const MAX_SETUP_COMMANDS: usize = 20;
 pub const MAX_COMMAND_CHARS: usize = 2048;
@@ -32,6 +34,17 @@ pub enum InvalidDeployment {
     StartTooLong,
     #[error("el comando de arranque contiene caracteres de control (p. ej. saltos de línea)")]
     StartControl,
+    #[error("el comando antes de volver atrás supera los {MAX_START_COMMAND_CHARS} caracteres")]
+    RollbackTooLong,
+    #[error(
+        "el comando antes de volver atrás contiene caracteres de control (p. ej. saltos de línea)"
+    )]
+    RollbackControl,
+    #[error(
+        "tiempo máximo de preparación inválido: entre {DEPLOY_TIMEOUT_MIN_MINUTES} y \
+         {DEPLOY_TIMEOUT_MAX_MINUTES} minutos"
+    )]
+    Timeout,
     #[error(
         "carpeta pública inválida: una ruta relativa dentro del repositorio (p. ej. `dist` o \
          `web/build`), con letras, dígitos, `.`, `_`, `-` y `/`, sin `..`"
@@ -99,6 +112,19 @@ pub fn normalize(update: UpdateDeployment) -> Result<UpdateDeployment, InvalidDe
         return Err(InvalidDeployment::StartControl);
     }
 
+    let rollback_command = update.rollback_command.trim();
+    if rollback_command.chars().count() > MAX_START_COMMAND_CHARS {
+        return Err(InvalidDeployment::RollbackTooLong);
+    }
+    if rollback_command.chars().any(char::is_control) {
+        return Err(InvalidDeployment::RollbackControl);
+    }
+    if !(DEPLOY_TIMEOUT_MIN_MINUTES..=DEPLOY_TIMEOUT_MAX_MINUTES)
+        .contains(&update.deploy_timeout_minutes)
+    {
+        return Err(InvalidDeployment::Timeout);
+    }
+
     Ok(UpdateDeployment {
         repository,
         access: update.access,
@@ -111,6 +137,9 @@ pub fn normalize(update: UpdateDeployment) -> Result<UpdateDeployment, InvalidDe
             .transpose()?
             .flatten(),
         auto_deploy: update.auto_deploy,
+        rollback_command: rollback_command.to_owned(),
+        auto_rollback: update.auto_rollback,
+        deploy_timeout_minutes: update.deploy_timeout_minutes,
     })
 }
 
@@ -189,8 +218,47 @@ mod tests {
             setup_commands: setup.iter().map(|command| (*command).to_owned()).collect(),
             start_command: start.into(),
             publish_dir: None,
-            auto_deploy: true,
+            ..UpdateDeployment::default()
         }
+    }
+
+    #[test]
+    fn vuelta_atras_y_tiempo_maximo() {
+        let with = |rollback: &str, minutes: u32| {
+            normalize(UpdateDeployment {
+                rollback_command: rollback.into(),
+                deploy_timeout_minutes: minutes,
+                ..update(None, &[], "")
+            })
+        };
+        let ok = with("  ./bin/migrate to 3 --yes ", 90).unwrap();
+        assert_eq!(ok.rollback_command, "./bin/migrate to 3 --yes");
+        assert_eq!(ok.deploy_timeout_minutes, 90);
+        assert_eq!(with("a\nb", 30), Err(InvalidDeployment::RollbackControl));
+        assert_eq!(
+            with(&"x".repeat(MAX_START_COMMAND_CHARS + 1), 30),
+            Err(InvalidDeployment::RollbackTooLong)
+        );
+        for minutes in [
+            0,
+            DEPLOY_TIMEOUT_MIN_MINUTES - 1,
+            DEPLOY_TIMEOUT_MAX_MINUTES + 1,
+        ] {
+            assert_eq!(
+                with("", minutes),
+                Err(InvalidDeployment::Timeout),
+                "{minutes}"
+            );
+        }
+        // Un cuerpo sin los campos nuevos (cliente anterior) toma los valores por defecto.
+        let old: UpdateDeployment =
+            serde_json::from_str(r#"{"repository":null,"setupCommands":[],"startCommand":""}"#)
+                .unwrap();
+        assert!(old.rollback_command.is_empty() && old.auto_rollback);
+        assert_eq!(
+            old.deploy_timeout_minutes,
+            shared::DEPLOY_TIMEOUT_DEFAULT_MINUTES
+        );
     }
 
     #[test]

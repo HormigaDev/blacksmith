@@ -67,6 +67,38 @@ pub struct SiteVars {
     pub tls: bool,
     /// Rutas hacia otros puertos (ya validadas): van antes del cuerpo de la plantilla.
     pub routes: Vec<SiteRoute>,
+    /// Tamaño máximo de una petición, en MiB (ya validado). Sin valor: el de la plantilla
+    /// ([`default_max_body_mb`]).
+    pub max_body_mb: Option<u32>,
+}
+
+/// Tamaño máximo de una petición, en MiB, cuando el sitio no fija uno: lo que traían las
+/// plantillas antes de `{{max_body}}`, y el valor por defecto de nginx (1 MiB) en las demás.
+pub fn default_max_body_mb(template: SiteTemplate) -> u32 {
+    match template {
+        SiteTemplate::App => 25,
+        SiteTemplate::Api | SiteTemplate::Fullstack => 10,
+        SiteTemplate::Static | SiteTemplate::Spa | SiteTemplate::Websocket => 1,
+    }
+}
+
+/// La plantilla usa la variable `name` (fuera de los comentarios).
+pub fn uses_variable(text: &str, name: &str) -> bool {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .any(|line| {
+            let mut rest = line;
+            while let Some((_, after)) = rest.split_once("{{") {
+                let Some((found, tail)) = after.split_once("}}") else {
+                    return false;
+                };
+                if found.trim() == name {
+                    return true;
+                }
+                rest = tail;
+            }
+            false
+        })
 }
 
 impl SiteVars {
@@ -81,6 +113,11 @@ impl SiteVars {
             "primary" => Some(self.primary().to_owned()),
             "upstream" => self.upstream.clone(),
             "root" => self.root.clone(),
+            "max_body" => Some(format!(
+                "{}m",
+                self.max_body_mb
+                    .unwrap_or_else(|| default_max_body_mb(self.template))
+            )),
             _ => None,
         }
     }
@@ -229,7 +266,34 @@ mod tests {
                 .then(|| "/var/lib/blacksmith/web/public/current".into()),
             tls,
             routes: Vec::new(),
+            max_body_mb: None,
         }
+    }
+
+    #[test]
+    fn tamano_maximo_de_las_peticiones() {
+        let mut fullstack = vars(SiteTemplate::Fullstack, false);
+        let body = render_body(embedded(SiteTemplate::Fullstack), &fullstack).unwrap();
+        assert!(body.contains("client_max_body_size 10m;"), "{body}");
+        fullstack.max_body_mb = Some(64);
+        let body = render_body(embedded(SiteTemplate::Fullstack), &fullstack).unwrap();
+        assert!(body.contains("client_max_body_size 64m;"), "{body}");
+        let app =
+            render_body(embedded(SiteTemplate::App), &vars(SiteTemplate::App, false)).unwrap();
+        assert!(app.contains("client_max_body_size 25m;"), "{app}");
+        // Todas las plantillas con proxy lo usan; los comentarios no cuentan.
+        for template in SiteTemplate::ALL {
+            assert_eq!(
+                uses_variable(embedded(template), "max_body"),
+                matches!(
+                    template,
+                    SiteTemplate::Api | SiteTemplate::App | SiteTemplate::Fullstack
+                ),
+                "{template:?}"
+            );
+        }
+        assert!(!uses_variable("# {{max_body}}\nroot {{root}};", "max_body"));
+        assert!(uses_variable("x {{ max_body }};", "max_body"));
     }
 
     #[test]

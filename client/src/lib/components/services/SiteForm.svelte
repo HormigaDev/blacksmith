@@ -20,6 +20,8 @@
     import { untrack } from 'svelte';
 
     import {
+        MAX_BODY_MB_MAX,
+        MAX_BODY_MB_MIN,
         MAX_PRIMARY_DOMAIN_LENGTH,
         MAX_SITE_DOMAINS,
         proxies,
@@ -68,6 +70,9 @@
     // El campo numérico entrega un número (o cadena vacía si se borra).
     let port = $state<number | string>(initial?.port ?? '');
     const portText = $derived(String(port).trim());
+    // Vacío: el tamaño de la plantilla.
+    let maxBodyMb = $state<number | string>(initial?.maxBodyMb ?? '');
+    const maxBodyText = $derived(String(maxBodyMb).trim());
     let https = $state(initial?.https ?? true);
     let email = $state(initial?.email ?? '');
     interface RouteRow {
@@ -116,6 +121,13 @@
             return t('services.site.portInvalid');
         }
         return value === agentPort ? t('services.site.portAgent') : undefined;
+    });
+    const maxBodyError = $derived.by(() => {
+        if (!needsPort || !maxBodyText) return undefined;
+        const value = Number(maxBodyText);
+        return Number.isInteger(value) && value >= MAX_BODY_MB_MIN && value <= MAX_BODY_MB_MAX
+            ? undefined
+            : t('services.site.maxBodyMbInvalid', { min: MAX_BODY_MB_MIN, max: MAX_BODY_MB_MAX });
     });
     /** Mismas reglas que el agente (nginx::sites::validate_routes). */
     const MAX_ROUTES = 20;
@@ -187,7 +199,9 @@
         event.preventDefault();
         submitted = true;
         formError = undefined;
-        if (primaryError || aliasesError || portError || routesInvalid || httpsError || emailError) return;
+        if (primaryError || aliasesError || portError || maxBodyError || routesInvalid || httpsError || emailError) {
+            return;
+        }
         if (needsFiles && !publishDir) return;
         busy = true;
         try {
@@ -195,6 +209,7 @@
                 template,
                 domains,
                 port: needsPort ? Number(portText) : null,
+                maxBodyMb: needsPort && maxBodyText ? Number(maxBodyText) : null,
                 https,
                 email: https && email.trim() ? email.trim() : null,
                 routes: routes.map((route) => ({
@@ -299,6 +314,16 @@
             placeholder="3000"
             error={submitted ? portError : undefined}
             bind:value={port}
+        />
+        <Input
+            label={t('services.site.maxBodyMb')}
+            hint={t('services.site.maxBodyMbHint')}
+            type="number"
+            min={MAX_BODY_MB_MIN}
+            max={MAX_BODY_MB_MAX}
+            placeholder={t('services.site.maxBodyMbPlaceholder')}
+            error={submitted ? maxBodyError : undefined}
+            bind:value={maxBodyMb}
         />
     {/if}
 

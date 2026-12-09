@@ -100,6 +100,9 @@ pub fn render(scope: Scope, binary: &str) -> [(&'static str, String); 3] {
          Wants=network-online.target\n\
          # Sin una versión desplegada no hay nada que arrancar.\n\
          ConditionPathIsSymbolicLink=%S/blacksmith-apps/%i/app\n\
+         # Sin límite de arranques: `RestartSec=` ya espacia los de un fallo, y el límite haría\n\
+         # que systemd rechazara el reinicio de un despliegue o la vuelta a la versión anterior.\n\
+         StartLimitIntervalSec=0\n\
          \n\
          [Service]\n\
          Type=exec\n\
@@ -144,6 +147,7 @@ pub fn render(scope: Scope, binary: &str) -> [(&'static str, String); 3] {
                 .to_owned()
         ),
     );
+    let timeout = shared::DEPLOY_TIMEOUT_MAX_MINUTES + DEPLOY_TIMEOUT_MARGIN_MINUTES;
     let deploy = format!(
         "# Generada por Blacksmith (agent/src/deploy/units.rs): no la edite a mano.\n\
          # Despliegue de %i: copia el clon, ejecuta la preparación y activa la versión.\n\
@@ -161,7 +165,14 @@ pub fn render(scope: Scope, binary: &str) -> [(&'static str, String); 3] {
          LoadCredential=spec:%S/blacksmith/deployments/%i/spec.json\n\
          Environment={SOURCE_ENV}=%S/blacksmith-fetch/%i/source\n\
          ExecStart={binary} run-deploy\n\
-         TimeoutStartSec=30min\n\
+         # Techo: el agente corta antes, en el tiempo máximo del servicio (5-180 min).\n\
+         TimeoutStartSec={timeout}min\n\
+         # Una compilación no debe dejar sin CPU, disco ni memoria a los servicios en marcha:\n\
+         # menos prioridad y, si falta memoria, el kernel la mata a ella antes que a ellos.\n\
+         Nice=10\n\
+         CPUWeight=20\n\
+         IOWeight=20\n\
+         OOMScoreAdjust=500\n\
          {}{hardening}",
         only_system(
             "TemporaryFileSystem=%S/blacksmith-apps:ro\n\
@@ -177,6 +188,10 @@ pub fn render(scope: Scope, binary: &str) -> [(&'static str, String); 3] {
         (DEPLOY_TEMPLATE, deploy),
     ]
 }
+
+/// Minutos que el `TimeoutStartSec=` de la unidad de despliegue deja por encima del máximo del
+/// agente: quien corta en el tiempo del servicio es el agente (y así puede decir por qué).
+pub const DEPLOY_TIMEOUT_MARGIN_MINUTES: u32 = 5;
 
 /// Modo local: instala (o actualiza) las plantillas en el systemd del usuario. Devuelve si cambió
 /// alguna, para hacer `daemon-reload` solo entonces.

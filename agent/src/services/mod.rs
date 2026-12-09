@@ -12,7 +12,14 @@
 
 pub mod deployment;
 
-use std::{fmt, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use shared::{
     ActiveState, DeployKey, DeployKind, DeployRun, DeployStatus, EnvVariable, GitHubAccess,
@@ -41,6 +48,18 @@ use crate::{
     resources::{CgroupCpu, host_capacity},
     systemd::{Action, Systemctl, SystemctlError, UnitName},
 };
+
+/// El servicio acepta conexiones TCP en `127.0.0.1:<port>`.
+async fn port_open(port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
 
 /// Plantilla de los servicios desplegados: `blacksmith@<nombre>.service` (deploy/systemd/blacksmith@.service).
 /// Su propia unidad (`blacksmith.service`) no encaja, así que el agente no puede pararse a sí mismo.
@@ -357,6 +376,40 @@ pub struct ServiceManager {
     /// Guardar la definición comprueba que el repositorio no cambie y luego escribe: dos guardados
     /// a la vez podrían fijar repositorios distintos.
     deployment_lock: Arc<tokio::sync::Mutex<()>>,
+    health: HealthCheck,
+}
+
+/// Comprobación tras reiniciar el servicio con una versión nueva: sigue en marcha (el mismo
+/// proceso, sin reinicios de `Restart=on-failure`) durante `stable`, o acepta conexiones en su
+/// puerto si el sitio tiene uno. Si no lo consigue antes de `deadline`, no arrancó.
+#[derive(Debug, Clone, Copy)]
+pub struct HealthCheck {
+    pub stable: Duration,
+    pub deadline: Duration,
+}
+
+impl Default for HealthCheck {
+    fn default() -> Self {
+        Self {
+            stable: Duration::from_secs(10),
+            deadline: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Por qué falló un despliegue: antes de cambiar de versión, o con la versión nueva ya activa
+/// pero sin que el servicio arrancara (entonces se puede volver solo a la anterior).
+enum DeployFailure {
+    Before(String),
+    NotStarted(String),
+}
+
+impl DeployFailure {
+    fn detail(self) -> String {
+        match self {
+            Self::Before(detail) | Self::NotStarted(detail) => detail,
+        }
+    }
 }
 
 impl ServiceManager {
@@ -371,7 +424,15 @@ impl ServiceManager {
             clone_base: GITHUB_CLONE_BASE.to_owned(),
             ssh_clone_base: GITHUB_SSH_BASE.to_owned(),
             deployment_lock: Arc::default(),
+            health: HealthCheck::default(),
         }
+    }
+
+    /// Otra comprobación de arranque (tests: más corta).
+    #[doc(hidden)]
+    pub fn with_health_check(mut self, health: HealthCheck) -> Self {
+        self.health = health;
+        self
     }
 
     /// Otra base para las URL de clon (`<base><dueño>/<repo>.git`), por HTTPS y por SSH.
@@ -484,9 +545,12 @@ impl ServiceManager {
         self.launch(
             &service,
             DeployKind::Deploy,
-            new_release_id(),
+            DeploySpec {
+                release: new_release_id(),
+                task: DeployTask::Build(build),
+                rollback_command: None,
+            },
             repository.branch,
-            DeployTask::Build(build),
             credentials,
         )
         .await
@@ -526,7 +590,8 @@ impl ServiceManager {
     }
 
     /// Vuelve a la versión anterior (ya construida en el servidor): no clona ni ejecuta la
-    /// preparación, solo la activa y reinicia el servicio. Repetirlo vuelve a la otra.
+    /// preparación, solo la activa y reinicia el servicio. Repetirlo vuelve a la otra. Antes
+    /// ejecuta en la versión activa el comando de vuelta atrás, si el servicio tiene uno.
     pub async fn rollback(&self, slug: &ServiceSlug) -> Result<DeployRun, ServiceError> {
         let service = self.registered(slug).await?;
         let release = self
@@ -540,12 +605,21 @@ impl ServiceManager {
             .release_branch(service.id, release.clone())
             .await?
             .unwrap_or_default();
+        let rollback_command = self
+            .db
+            .deployment(service.id)
+            .await?
+            .map(|(definition, _)| definition.rollback_command)
+            .filter(|command| !command.is_empty());
         self.launch(
             &service,
             DeployKind::Rollback,
-            release,
+            DeploySpec {
+                release,
+                task: DeployTask::Activate,
+                rollback_command,
+            },
             branch,
-            DeployTask::Activate,
             Credentials::default(),
         )
         .await
@@ -557,9 +631,8 @@ impl ServiceManager {
         &self,
         service: &Service,
         kind: DeployKind,
-        release: String,
+        spec: DeploySpec,
         branch: String,
-        task: DeployTask,
         credentials: Credentials,
     ) -> Result<DeployRun, ServiceError> {
         let slug = &service.slug;
@@ -570,10 +643,7 @@ impl ServiceManager {
             return Err(ServiceError::DeployInProgress);
         }
         let dir = self.paths.deployment_dir(slug);
-        let spec = DeploySpec {
-            release: release.clone(),
-            task,
-        };
+        let release = spec.release.clone();
         let spec = serde_json::to_vec_pretty(&spec)
             .map_err(|error| DbError::Corrupt(format!("especificación: {error}")))?;
         let run = match self
@@ -614,9 +684,22 @@ impl ServiceManager {
 
     /// Ejecuta el clon (si la tarea construye) y después la unidad de despliegue, esperando a que
     /// terminen (su resultado es el del trabajo). Si se activó la versión, la registra como activa
-    /// (aunque luego el servicio no arranque: así se puede volver a la anterior) y reinicia el
-    /// servicio con ella.
-    async fn follow_deploy(self, service: Service, run: DeployRun, fetch: bool) {
+    /// (aunque luego el servicio no arranque: así se puede volver a la anterior), reinicia el
+    /// servicio con ella y comprueba que arranca. Si no arranca tras un despliegue y el servicio
+    /// lo tiene activado, vuelve solo a la versión anterior.
+    ///
+    /// El tipo del futuro va escrito (y en una caja): la vuelta atrás automática lanza otro
+    /// `follow_deploy`, y un `async fn` se contendría a sí mismo.
+    fn follow_deploy(
+        self,
+        service: Service,
+        run: DeployRun,
+        fetch: bool,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move { self.follow_deploy_inner(service, run, fetch).await })
+    }
+
+    async fn follow_deploy_inner(&self, service: Service, run: DeployRun, fetch: bool) {
         let slug = service.slug.clone();
         let outcome = self.run_deploy_units(&service, &run, fetch).await;
         if let Ok(started) = outcome
@@ -624,14 +707,59 @@ impl ServiceManager {
         {
             tracing::warn!(name = %slug, %error, "no se pudo marcar el arranque automático");
         }
+        let roll_back = match &outcome {
+            Err(DeployFailure::NotStarted(_)) if run.kind == DeployKind::Deploy => {
+                self.auto_rollback_target(&service, &run).await
+            }
+            _ => None,
+        };
         let (status, detail) = match outcome {
             Ok(_) => (DeployStatus::Succeeded, None),
-            Err(detail) => (DeployStatus::Failed, Some(detail)),
+            Err(failure) => {
+                let mut detail = failure.detail();
+                if let Some(previous) = &roll_back {
+                    detail.push_str(&format!(
+                        "; se vuelve sola a la versión anterior ({previous})"
+                    ));
+                }
+                (DeployStatus::Failed, Some(detail))
+            }
         };
         tracing::info!(name = %slug, run = run.id, ?status, detail = detail.as_deref(), "despliegue terminado");
         if let Err(error) = self.db.finish_deploy_run(run.id, status, detail).await {
             tracing::error!(name = %slug, run = run.id, %error, "no se pudo guardar el resultado del despliegue");
+            return;
         }
+        if roll_back.is_some() {
+            match self.rollback(&slug).await {
+                Ok(rollback) => {
+                    tracing::warn!(name = %slug, run = rollback.id, release = %rollback.release, "volviendo sola a la versión anterior");
+                }
+                Err(error) => {
+                    tracing::error!(name = %slug, error = %DisplayChain(&error), "no se pudo volver a la versión anterior");
+                }
+            }
+        }
+    }
+
+    /// Versión a la que volver sola si el despliegue `run` no arrancó: la anterior, si el
+    /// servicio tiene activada la vuelta automática.
+    async fn auto_rollback_target(&self, service: &Service, run: &DeployRun) -> Option<String> {
+        let enabled = self
+            .db
+            .deployment(service.id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|(definition, _)| definition.auto_rollback);
+        if !enabled {
+            return None;
+        }
+        let releases = self.db.releases(service.id).await.ok()?;
+        // Solo si la versión nueva es la activa (si no, nada que deshacer).
+        (releases.active.as_deref() == Some(run.release.as_str()))
+            .then_some(releases.previous)
+            .flatten()
     }
 
     /// Devuelve si el servicio quedó en marcha, o el motivo del fallo.
@@ -640,11 +768,22 @@ impl ServiceManager {
         service: &Service,
         run: &DeployRun,
         fetch: bool,
-    ) -> Result<bool, String> {
-        // Algo más que el `TimeoutStartSec=` de las plantillas: quien corta es systemd.
+    ) -> Result<bool, DeployFailure> {
+        // Algo más que el `TimeoutStartSec=` de la plantilla: quien corta es systemd.
         const FETCH_LIMIT: Duration = Duration::from_secs(11 * 60);
-        const DEPLOY_LIMIT: Duration = Duration::from_secs(31 * 60);
         let slug = &service.slug;
+        // La preparación la corta el agente, en el tiempo del servicio; la plantilla tiene un
+        // techo algo mayor por si el agente no llega a hacerlo.
+        let minutes = self
+            .db
+            .deployment(service.id)
+            .await
+            .ok()
+            .flatten()
+            .map_or(shared::DEPLOY_TIMEOUT_DEFAULT_MINUTES, |(definition, _)| {
+                definition.deploy_timeout_minutes
+            });
+        let deploy_limit = Duration::from_secs(u64::from(minutes) * 60);
         let failed = |unit: &'static str| {
             move |error: SystemctlError| match error {
                 SystemctlError::JobFailed { .. } => format!("{unit}: revisa sus logs"),
@@ -659,34 +798,117 @@ impl ServiceManager {
                 .map_err(failed("no se pudo descargar la rama"));
             // Las copias del token y de la llave solo hacen falta durante el clon.
             self.remove_credential_copies(slug).await;
-            fetched?;
+            fetched.map_err(DeployFailure::Before)?;
         }
-        self.systemctl
-            .run_with_timeout(Action::Start, &slug.deploy_unit(), DEPLOY_LIMIT)
-            .await
+        let deployed = self
+            .systemctl
+            .run_with_timeout(Action::Start, &slug.deploy_unit(), deploy_limit)
+            .await;
+        if let Err(SystemctlError::Timeout { .. }) = deployed {
+            // Al cortar, `systemctl` deja la unidad en marcha: se para (y con ella la
+            // preparación). La versión activa no cambia.
+            if let Err(error) = self.systemctl.run(Action::Stop, &slug.deploy_unit()).await {
+                tracing::error!(name = %slug, error = %DisplayChain(&error), "no se pudo parar el despliegue que superó su tiempo");
+            }
+            return Err(DeployFailure::Before(format!(
+                "la preparación superó el tiempo máximo ({minutes} min) y se detuvo: súbalo en \
+                 la definición del despliegue si la compilación lo necesita"
+            )));
+        }
+        deployed
             .map_err(failed(match run.kind {
                 DeployKind::Deploy => "el despliegue falló",
                 DeployKind::Rollback => "no se pudo volver a la versión anterior",
-            }))?;
+            }))
+            .map_err(DeployFailure::Before)?;
         self.db
             .activate_release(service.id, run.release.clone())
             .await
             .map_err(|error| {
-                format!("versión activa en el servidor, pero no se pudo registrar: {error}")
+                DeployFailure::Before(format!(
+                    "versión activa en el servidor, pero no se pudo registrar: {error}"
+                ))
             })?;
         // Un sitio solo estático no tiene proceso: nginx ya sirve la versión nueva.
         if !self
             .runnable(service)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| DeployFailure::Before(error.to_string()))?
         {
             return Ok(false);
         }
         self.systemctl
             .run(Action::Restart, &slug.unit())
             .await
-            .map(|_| true)
-            .map_err(|error| format!("versión activa, pero el servicio no arrancó: {error}"))
+            .map_err(|error| {
+                DeployFailure::NotStarted(format!(
+                    "versión activa, pero el servicio no arrancó: {error}"
+                ))
+            })?;
+        self.check_started(service)
+            .await
+            .map_err(DeployFailure::NotStarted)?;
+        Ok(true)
+    }
+
+    /// Tras reiniciar el servicio: ver [`HealthCheck`]. El puerto es el del sitio (si tiene uno
+    /// con proxy); sin él basta con que el proceso siga en marcha.
+    async fn check_started(&self, service: &Service) -> Result<(), String> {
+        let unit = service.slug.unit();
+        let port = self
+            .db
+            .site(service.id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|site| site.config.template.proxies())
+            .and_then(|site| site.config.port);
+        let start = Instant::now();
+        // Proceso principal visto en marcha y desde cuándo: si cambia, systemd lo reinició.
+        let mut running: Option<(_, Instant)> = None;
+        loop {
+            let status = self.systemctl.status(&unit).await.map_err(|error| {
+                format!("versión activa, pero no se pudo comprobar el servicio: {error}")
+            })?;
+            match status.active_state {
+                ActiveState::Active | ActiveState::Reloading => {
+                    let since = match running {
+                        Some((pid, since)) if pid == status.main_pid => since,
+                        _ => Instant::now(),
+                    };
+                    running = Some((status.main_pid, since));
+                    let ready = match port {
+                        Some(port) => port_open(port).await,
+                        None => since.elapsed() >= self.health.stable,
+                    };
+                    if ready {
+                        return Ok(());
+                    }
+                }
+                ActiveState::Failed | ActiveState::Inactive => {
+                    return Err(
+                        "versión activa, pero el servicio se detuvo al arrancar: revisa sus logs"
+                            .to_owned(),
+                    );
+                }
+                // Arrancando o esperando a `Restart=` tras un fallo.
+                _ => running = None,
+            }
+            if start.elapsed() >= self.health.deadline {
+                let seconds = self.health.deadline.as_secs();
+                return Err(match (port, running) {
+                    (Some(port), Some(_)) => format!(
+                        "versión activa, pero el servicio no acepta conexiones en el puerto \
+                         {port} tras {seconds} s: revisa sus logs"
+                    ),
+                    _ => format!(
+                        "versión activa, pero el servicio no se mantiene en marcha tras \
+                         {seconds} s: revisa sus logs"
+                    ),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     async fn remove_credential_copies(&self, slug: &ServiceSlug) {
@@ -881,6 +1103,9 @@ impl ServiceManager {
             start_command: definition.start_command,
             publish_dir: definition.publish_dir,
             auto_deploy: definition.auto_deploy,
+            rollback_command: definition.rollback_command,
+            auto_rollback: definition.auto_rollback,
+            deploy_timeout_minutes: definition.deploy_timeout_minutes,
             updated_at,
         }
     }

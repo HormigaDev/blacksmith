@@ -26,14 +26,15 @@ use shared::{
 use crate::services::{Service, ServiceDescription, ServiceId, ServiceName, ServiceSlug};
 
 /// Versión del esquema de `schema.sql`. Se guarda en `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 const SCHEMA: &str = include_str!("schema.sql");
 
 /// Migraciones `(versión de origen, SQL)`, en orden: cada una lleva a la siguiente versión. Una
 /// base de datos nueva las ejecuta todas tras `schema.sql`.
-const MIGRATIONS: [(i64, &str); 2] = [
+const MIGRATIONS: [(i64, &str); 3] = [
     (10, include_str!("limits.sql")),
     (11, include_str!("auto_deploy.sql")),
+    (12, include_str!("robust_deploy.sql")),
 ];
 /// Versión de `schema.sql` sin migraciones.
 const BASE_VERSION: i64 = 10;
@@ -235,7 +236,8 @@ impl Database {
             connection
                 .query_row(
                     "SELECT repo_owner, repo_name, repo_branch, setup_commands, start_command, updated_at, access, \
-                     publish_dir, auto_deploy FROM deployments WHERE service_id = ?1",
+                     publish_dir, auto_deploy, rollback_command, auto_rollback, deploy_timeout_minutes \
+                     FROM deployments WHERE service_id = ?1",
                     [id.0],
                     |row| {
                         let owner: Option<String> = row.get(0)?;
@@ -249,11 +251,12 @@ impl Database {
                             row.get::<_, i64>(5)?,
                             row.get::<_, String>(6)?,
                             (row.get::<_, Option<String>>(7)?, row.get::<_, bool>(8)?),
+                            (row.get::<_, String>(9)?, row.get::<_, bool>(10)?, row.get::<_, u32>(11)?),
                         ))
                     },
                 )
                 .optional()?
-                .map(|((owner, name, branch), commands, start_command, updated_at, access, (publish_dir, auto_deploy))| {
+                .map(|((owner, name, branch), commands, start_command, updated_at, access, (publish_dir, auto_deploy), (rollback_command, auto_rollback, deploy_timeout_minutes))| {
                     let repository = match (owner, name, branch) {
                         (Some(owner), Some(name), Some(branch)) => Some(RepositoryRef { owner, name, branch }),
                         _ => None,
@@ -269,6 +272,9 @@ impl Database {
                             start_command,
                             publish_dir,
                             auto_deploy,
+                            rollback_command,
+                            auto_rollback,
+                            deploy_timeout_minutes,
                         },
                         updated_at,
                     ))
@@ -292,14 +298,16 @@ impl Database {
             connection.execute(
                 "INSERT INTO deployments \
                      (service_id, repo_owner, repo_name, repo_branch, setup_commands, start_command, updated_at, access, \
-                      publish_dir, auto_deploy) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                      publish_dir, auto_deploy, rollback_command, auto_rollback, deploy_timeout_minutes) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
                  ON CONFLICT (service_id) DO UPDATE SET \
                      repo_owner = excluded.repo_owner, repo_name = excluded.repo_name, \
                      repo_branch = excluded.repo_branch, setup_commands = excluded.setup_commands, \
                      start_command = excluded.start_command, updated_at = excluded.updated_at, \
                      access = excluded.access, publish_dir = excluded.publish_dir, \
-                     auto_deploy = excluded.auto_deploy",
+                     auto_deploy = excluded.auto_deploy, rollback_command = excluded.rollback_command, \
+                     auto_rollback = excluded.auto_rollback, \
+                     deploy_timeout_minutes = excluded.deploy_timeout_minutes",
                 params![
                     id.0,
                     repository.map(|r| r.owner.as_str()),
@@ -310,7 +318,10 @@ impl Database {
                     now,
                     to_text(deployment.access),
                     deployment.publish_dir,
-                    deployment.auto_deploy
+                    deployment.auto_deploy,
+                    deployment.rollback_command,
+                    deployment.auto_rollback,
+                    deployment.deploy_timeout_minutes
                 ],
             )?;
             Ok(now)
@@ -479,7 +490,7 @@ impl Database {
         self.call(move |connection| {
             connection
                 .query_row(
-                    "SELECT template, domains, port, https, email, tls, tls_detail, updated_at, routes \
+                    "SELECT template, domains, port, https, email, tls, tls_detail, updated_at, routes, max_body_mb \
                      FROM sites WHERE service_id = ?1",
                     [id.0],
                     |row| {
@@ -489,13 +500,13 @@ impl Database {
                             row.get::<_, bool>(3)?,
                             row.get::<_, Option<String>>(4)?,
                             (row.get::<_, String>(5)?, row.get::<_, Option<String>>(6)?),
-                            (row.get::<_, i64>(7)?, row.get::<_, String>(8)?),
+                            (row.get::<_, i64>(7)?, row.get::<_, String>(8)?, row.get::<_, Option<u32>>(9)?),
                         ))
                     },
                 )
                 .optional()?
                 .map(
-                    |((template, domains), port, https, email, (tls, tls_detail), (updated_at, routes))| {
+                    |((template, domains), port, https, email, (tls, tls_detail), (updated_at, routes, max_body_mb))| {
                         let template = from_text(&template, "plantilla")?;
                         let domains: Vec<String> = serde_json::from_str(&domains)
                             .map_err(|error| DbError::Corrupt(format!("dominios: {error}")))?;
@@ -509,6 +520,7 @@ impl Database {
                                 https,
                                 email,
                                 routes,
+                                max_body_mb,
                             },
                             tls: from_text(&tls, "estado TLS")?,
                             tls_detail,
@@ -571,12 +583,13 @@ impl Database {
                 }
             }
             transaction.execute(
-                "INSERT INTO sites (service_id, template, domains, port, https, email, tls, tls_detail, updated_at, routes) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9) \
+                "INSERT INTO sites (service_id, template, domains, port, https, email, tls, tls_detail, updated_at, routes, max_body_mb) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10) \
                  ON CONFLICT (service_id) DO UPDATE SET template = excluded.template, \
                      domains = excluded.domains, port = excluded.port, https = excluded.https, \
                      email = excluded.email, tls = excluded.tls, tls_detail = NULL, \
-                     updated_at = excluded.updated_at, routes = excluded.routes",
+                     updated_at = excluded.updated_at, routes = excluded.routes, \
+                     max_body_mb = excluded.max_body_mb",
                 params![
                     id.0,
                     to_text(config.template),
@@ -586,7 +599,8 @@ impl Database {
                     config.email,
                     to_text(tls),
                     now,
-                    routes
+                    routes,
+                    config.max_body_mb
                 ],
             )?;
             transaction.commit()?;
@@ -918,6 +932,8 @@ mod tests {
                 port: 3000,
                 websocket: false,
             }],
+            // Se guarda tal cual: la validación (solo plantillas con proxy) es de nginx::sites.
+            max_body_mb: Some(50),
         };
         assert_eq!(db.site(web.id).await.unwrap(), None);
         db.save_site(
@@ -1035,8 +1051,11 @@ mod tests {
             setup_commands: vec!["npm ci".into(), "npm run build".into()],
             start_command: "npm start".into(),
             publish_dir: Some("dist".into()),
-            // El contrario del valor por defecto: así se comprueba que se guarda.
+            // Los contrarios de los valores por defecto: así se comprueba que se guardan.
             auto_deploy: false,
+            rollback_command: "./bin/migrate down 4 --yes".into(),
+            auto_rollback: false,
+            deploy_timeout_minutes: 120,
         };
         db.set_deployment(service.id, deployment.clone())
             .await

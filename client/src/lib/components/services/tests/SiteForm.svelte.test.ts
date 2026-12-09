@@ -14,6 +14,7 @@ const SITE: Site = {
     https: true,
     email: null,
     routes: [],
+    maxBodyMb: null,
     tls: 'active',
     tlsDetail: null,
     configPath: '/var/lib/blacksmith/nginx/sites/web.conf',
@@ -41,6 +42,7 @@ describe('SiteForm', () => {
             https: true,
             email: 'ops@example.com',
             routes: [],
+            maxBodyMb: null,
         });
     });
 
@@ -150,5 +152,18 @@ describe('SiteForm', () => {
         expect(props.onRemove).not.toHaveBeenCalled();
         await page.getByRole('alertdialog').getByRole('button', { name: 'Quitar sitio' }).click();
         await expect.poll(() => props.onRemove.mock.calls.length).toBe(1);
+    });
+
+    test('tamaño máximo de subida: vacío es el de la plantilla; si no, entre 1 y 1024 MiB', async () => {
+        const props = handlers();
+        await render(SiteForm, { site: SITE, publishDir: null, ...props });
+        const size = page.getByRole('spinbutton', { name: /Tamaño máximo de subida/ });
+        await size.fill('2048');
+        await page.getByRole('button', { name: 'Guardar y aplicar' }).click();
+        await expect.element(size).toHaveAccessibleDescription(/entre 1 y 1024/);
+        expect(props.onSave).not.toHaveBeenCalled();
+        await size.fill('50');
+        await page.getByRole('button', { name: 'Guardar y aplicar' }).click();
+        expect(props.onSave).toHaveBeenCalledWith(expect.objectContaining({ maxBodyMb: 50 }));
     });
 });

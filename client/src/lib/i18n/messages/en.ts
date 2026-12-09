@@ -401,6 +401,11 @@ export default {
             port: 'Service Port',
             portHint: 'The service must listen on 127.0.0.1:{port} (e.g. with the PORT variable).',
             portInvalid: 'A port between 1024 and 65535.',
+            maxBodyMb: 'Maximum upload size (MiB)',
+            maxBodyMbPlaceholder: 'Default',
+            maxBodyMbHint:
+                'The largest request nginx accepts (uploaded files). Empty: the template default (10 MiB; 25 MiB for app).',
+            maxBodyMbInvalid: 'A whole number between {min} and {max}, or empty.',
             portAgent: "That port is the agent's: use another one.",
             https: "HTTPS with Let's Encrypt",
             httpsHint: 'The domain must already point to this server and ports 80 and 443 must be open.',
@@ -544,6 +549,19 @@ export default {
             saved: 'Saved deployment.',
             commandInvalid: 'No line breaks or control characters.',
             commandEmpty: 'The command is empty.',
+            sectionSafety: 'Deployment safety',
+            sectionSafetyHint: 'What happens if a new version fails and how long the setup may take.',
+            autoRollback: 'Roll back if it does not start',
+            autoRollbackHint:
+                'If after deploying the service does not stay running or, with a site, does not accept connections on its port within 60 s, the previous version is reactivated.',
+            rollbackCommand: 'Command before rolling back (optional)',
+            rollbackCommandHint:
+                'Runs in the active version before reactivating the previous one, e.g. to revert migrations. BLACKSMITH_TARGET_RELEASE holds the path of the version being restored.',
+            rollbackCommandPlaceholder: './bin/migrate to "$($BLACKSMITH_TARGET_RELEASE/bin/migrate latest)" --yes',
+            deployTimeout: 'Maximum setup time (min)',
+            deployTimeoutHint:
+                'If the setup takes longer, it is cancelled. Building Rust on a small VPS may need 60–120.',
+            deployTimeoutInvalid: 'A whole number of minutes between {min} and {max}.',
         },
         list: {
             loading: 'Loading services…',

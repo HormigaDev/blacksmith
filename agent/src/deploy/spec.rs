@@ -13,7 +13,15 @@ pub struct DeploySpec {
     /// está activa y cuál era la anterior sin leer el directorio del servicio.
     pub release: String,
     pub task: DeployTask,
+    /// Solo al volver a una versión ([`DeployTask::Activate`]): comando que se ejecuta antes en
+    /// la versión activa (p. ej. revertir sus migraciones), con [`TARGET_RELEASE_ENV`]. Si falla,
+    /// no se cambia de versión.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_command: Option<String>,
 }
+
+/// Variable con la ruta absoluta de la versión a la que se vuelve, para `rollback_command`.
+pub const TARGET_RELEASE_ENV: &str = "BLACKSMITH_TARGET_RELEASE";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +147,7 @@ mod tests {
         let spec = DeploySpec {
             release: "r0000000001-000000002".into(),
             task: DeployTask::Activate,
+            rollback_command: None,
         };
         let json = serde_json::to_string(&spec).unwrap();
         assert_eq!(

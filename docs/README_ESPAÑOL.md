@@ -388,6 +388,24 @@ Desde el cliente de escritorio:
 Cada despliegue tiene su propio directorio de versión. La versión anterior sigue disponible para
 volver a ella si una compilación o un arranque nuevos fallan.
 
+Opciones de seguridad del despliegue, por servicio:
+
+- **Tiempo máximo de preparación** (5–180 minutos, 30 por defecto): una compilación más larga se
+  detiene y la versión activa no cambia. La preparación corre con menos prioridad de CPU, disco y
+  memoria que los servicios en marcha: compilar en un VPS pequeño no los deja sin recursos.
+- **Volver atrás si no arranca**: tras un despliegue, el agente comprueba que el servicio sigue en
+  marcha (o, si su sitio tiene puerto, que acepta conexiones) en 60 segundos; si no, vuelve solo a
+  la versión anterior.
+- **Comando antes de volver atrás**: se ejecuta en la versión activa antes de reactivar la
+  anterior, p. ej. para revertir las migraciones de base de datos que aplicó la nueva.
+  `BLACKSMITH_TARGET_RELEASE` lleva la ruta absoluta de la versión que vuelve. Si falla, no se
+  vuelve atrás y nada cambia.
+
+Los sitios que reenvían al servicio (`app`, `api`, `websocket`, `fullstack`) aceptan un **tamaño
+máximo de subida** (1–1024 MiB). Las plantillas instaladas por una versión anterior deben usar
+`{{max_body}}` en `client_max_body_size`; `deploy/nginx/install.sh` conserva las personalizadas,
+así que actualícelas a mano si hace falta.
+
 ### Actualizar
 
 Vuelve a compilar el agente y repite las instalaciones, que son idempotentes:

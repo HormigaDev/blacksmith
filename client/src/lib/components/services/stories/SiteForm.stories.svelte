@@ -22,6 +22,7 @@
         https: true,
         email: 'ops@example.com',
         routes: [],
+        maxBodyMb: 50,
         tls: 'active',
         tlsDetail: null,
         configPath: '/var/lib/blacksmith/nginx/sites/web.conf',

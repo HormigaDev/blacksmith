@@ -7,6 +7,9 @@ After=network-online.target
 Wants=network-online.target
 # Sin una versión desplegada no hay nada que arrancar.
 ConditionPathIsSymbolicLink=%S/blacksmith-apps/%i/app
+# Sin límite de arranques: `RestartSec=` ya espacia los de un fallo, y el límite haría
+# que systemd rechazara el reinicio de un despliegue o la vuelta a la versión anterior.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec

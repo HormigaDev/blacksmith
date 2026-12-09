@@ -403,6 +403,11 @@ export default {
             port: 'Porta de serviço',
             portHint: 'O serviço deve escutar em 127.0.0.1:{port} (por exemplo, com a variável PORT).',
             portInvalid: 'Uma porta entre 1024 e 65535.',
+            maxBodyMb: 'Tamanho máximo de upload (MiB)',
+            maxBodyMbPlaceholder: 'Padrão',
+            maxBodyMbHint:
+                'O maior tamanho de requisição que o nginx aceita (arquivos enviados). Vazio: o do modelo (10 MiB; 25 MiB em app).',
+            maxBodyMbInvalid: 'Um número inteiro entre {min} e {max}, ou vazio.',
             portAgent: 'Essa porta é do agente: use outra.',
             https: "HTTPS com Let's Encrypt",
             httpsHint: 'O domínio já deve apontar para este servidor e as portas 80 e 443 devem estar abertas.',
@@ -546,6 +551,19 @@ export default {
             saved: 'Implantação salva.',
             commandInvalid: 'Sem quebras de linha ou caracteres de controle.',
             commandEmpty: 'O comando está vazio.',
+            sectionSafety: 'Segurança da implantação',
+            sectionSafetyHint: 'O que acontece se uma versão nova falhar e quanto tempo a preparação pode levar.',
+            autoRollback: 'Voltar atrás se não iniciar',
+            autoRollbackHint:
+                'Se após implantar o serviço não continuar em execução ou, com um site, não aceitar conexões na sua porta em 60 s, a versão anterior é reativada.',
+            rollbackCommand: 'Comando antes de voltar atrás (opcional)',
+            rollbackCommandHint:
+                'Executa na versão ativa antes de reativar a anterior, por exemplo para reverter migrações. BLACKSMITH_TARGET_RELEASE contém o caminho da versão restaurada.',
+            rollbackCommandPlaceholder: './bin/migrate to "$($BLACKSMITH_TARGET_RELEASE/bin/migrate latest)" --yes',
+            deployTimeout: 'Tempo máximo de preparação (min)',
+            deployTimeoutHint:
+                'Se a preparação demorar mais, é cancelada. Compilar Rust em uma VPS pequena pode exigir 60–120.',
+            deployTimeoutInvalid: 'Um número inteiro de minutos entre {min} e {max}.',
         },
         list: {
             loading: 'Carregando serviços…',

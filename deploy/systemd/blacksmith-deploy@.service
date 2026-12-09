@@ -24,7 +24,14 @@ WorkingDirectory=%S/blacksmith-apps/%i
 LoadCredential=spec:%S/blacksmith/deployments/%i/spec.json
 Environment=BLACKSMITH_SOURCE=%S/blacksmith-fetch/%i/source
 ExecStart=/opt/blacksmith/bin/blacksmith-agent run-deploy
-TimeoutStartSec=30min
+# Techo: el agente corta antes, en el tiempo máximo del servicio (5-180 min).
+TimeoutStartSec=185min
+# Una compilación no debe dejar sin CPU, disco ni memoria a los servicios en marcha:
+# menos prioridad y, si falta memoria, el kernel la mata a ella antes que a ellos.
+Nice=10
+CPUWeight=20
+IOWeight=20
+OOMScoreAdjust=500
 TemporaryFileSystem=%S/blacksmith-apps:ro
 BindPaths=%S/blacksmith-apps/%i
 TemporaryFileSystem=%S/blacksmith-fetch:ro

@@ -16,6 +16,9 @@ const EMPTY: ServiceDeployment = {
     startCommand: '',
     publishDir: null,
     autoDeploy: true,
+    rollbackCommand: '',
+    autoRollback: true,
+    deployTimeoutMinutes: 30,
     updatedAt: null,
 };
 
@@ -75,6 +78,9 @@ describe('DeploymentForm', () => {
             startCommand: 'node dist/server.js',
             publishDir: null,
             autoDeploy: true,
+            rollbackCommand: '',
+            autoRollback: true,
+            deployTimeoutMinutes: 30,
         });
     });
 
@@ -118,6 +124,9 @@ describe('DeploymentForm', () => {
             startCommand: 'x',
             publishDir: null,
             autoDeploy: true,
+            rollbackCommand: '',
+            autoRollback: true,
+            deployTimeoutMinutes: 30,
         });
     });
 
@@ -165,5 +174,34 @@ describe('DeploymentForm', () => {
         await publish.fill(' dist/ ');
         await page.getByRole('button', { name: 'Guardar' }).click();
         expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ publishDir: 'dist', startCommand: '' }));
+    });
+
+    test('seguridad: comando de vuelta atrás, vuelta automática y tiempo máximo', async () => {
+        const onSave = vi.fn(async () => {});
+        await render(DeploymentForm, {
+            deployment: { ...EMPTY, repository: { owner: 'acme', name: 'api', branch: 'main' }, startCommand: 'x' },
+            githubConnected: false,
+            repositories: null,
+            loadBranches: vi.fn(),
+            onSave,
+        });
+        const timeout = page.getByRole('spinbutton', { name: /Tiempo máximo de preparación/ });
+        await expect.element(timeout).toHaveValue(30);
+        await timeout.fill('500');
+        await page.getByRole('button', { name: 'Guardar' }).click();
+        await expect.element(timeout).toHaveAccessibleDescription(/entre 5 y 180/);
+        expect(onSave).not.toHaveBeenCalled();
+
+        await timeout.fill('120');
+        await page.getByRole('textbox', { name: /Comando antes de volver atrás/ }).fill(' ./bin/migrate down --yes ');
+        await page.getByRole('switch', { name: /Volver atrás si no arranca/ }).click();
+        await page.getByRole('button', { name: 'Guardar' }).click();
+        expect(onSave).toHaveBeenCalledWith(
+            expect.objectContaining({
+                rollbackCommand: './bin/migrate down --yes',
+                autoRollback: false,
+                deployTimeoutMinutes: 120,
+            }),
+        );
     });
 });

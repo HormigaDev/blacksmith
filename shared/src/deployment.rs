@@ -44,6 +44,14 @@ pub struct ServiceDeployment {
     pub publish_dir: Option<String>,
     /// Se despliega solo al recibir un push a su rama (webhook de GitHub).
     pub auto_deploy: bool,
+    /// Comando que prepara la vuelta a la versión anterior (p. ej. revertir migraciones). Corre
+    /// en la versión activa, antes de activar la otra, con `BLACKSMITH_TARGET_RELEASE` (ruta de
+    /// la versión que vuelve); vacío: ninguno.
+    pub rollback_command: String,
+    /// Si el servicio no arranca tras un despliegue, volver solo a la versión anterior.
+    pub auto_rollback: bool,
+    /// Tiempo máximo de la preparación, en minutos.
+    pub deploy_timeout_minutes: u32,
     /// Segundos Unix de la última modificación; `None` si nunca se guardó.
     pub updated_at: Option<i64>,
 }
@@ -62,10 +70,26 @@ pub struct UpdateDeployment {
     /// Desplegar al recibir un push a la rama (activado por defecto).
     #[serde(default = "enabled")]
     pub auto_deploy: bool,
+    #[serde(default)]
+    pub rollback_command: String,
+    #[serde(default = "enabled")]
+    pub auto_rollback: bool,
+    #[serde(default = "default_deploy_timeout")]
+    pub deploy_timeout_minutes: u32,
 }
 
 fn enabled() -> bool {
     true
+}
+
+/// Límites del tiempo de preparación de un despliegue, en minutos. El máximo coincide con el
+/// `TimeoutStartSec=` de `blacksmith-deploy@.service`, que es quien corta en último término.
+pub const DEPLOY_TIMEOUT_DEFAULT_MINUTES: u32 = 30;
+pub const DEPLOY_TIMEOUT_MIN_MINUTES: u32 = 5;
+pub const DEPLOY_TIMEOUT_MAX_MINUTES: u32 = 180;
+
+fn default_deploy_timeout() -> u32 {
+    DEPLOY_TIMEOUT_DEFAULT_MINUTES
 }
 
 impl Default for UpdateDeployment {
@@ -77,6 +101,9 @@ impl Default for UpdateDeployment {
             start_command: String::new(),
             publish_dir: None,
             auto_deploy: true,
+            rollback_command: String::new(),
+            auto_rollback: true,
+            deploy_timeout_minutes: DEPLOY_TIMEOUT_DEFAULT_MINUTES,
         }
     }
 }

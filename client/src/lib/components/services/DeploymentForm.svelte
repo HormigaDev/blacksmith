@@ -2,6 +2,10 @@
     Definición del despliegue de un servicio: repositorio y rama de GitHub, comandos de preparación
     (en orden) y comando de arranque. Valida como el agente antes de guardar.
 
+    Seguridad del despliegue: comando que corre antes de volver a la versión anterior (p. ej.
+    revertir migraciones), vuelta atrás automática si el servicio no arranca y tiempo máximo de la
+    preparación.
+
     El repositorio, una vez guardado, no se puede cambiar (el agente también lo impide): solo la
     rama. El directorio de trabajo lo asigna el agente.
 
@@ -22,12 +26,17 @@
     import LockIcon from '@lucide/svelte/icons/lock';
     import PlayIcon from '@lucide/svelte/icons/play';
     import PlusIcon from '@lucide/svelte/icons/plus';
+    import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
+    import ShieldCheckIcon from '@lucide/svelte/icons/shield-check';
     import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
     import Trash2Icon from '@lucide/svelte/icons/trash-2';
+    import TimerIcon from '@lucide/svelte/icons/timer';
     import UserRoundIcon from '@lucide/svelte/icons/user-round';
     import { type Component, untrack } from 'svelte';
 
     import {
+        DEPLOY_TIMEOUT_MAX_MINUTES,
+        DEPLOY_TIMEOUT_MIN_MINUTES,
         hasControlChars,
         type RepositoryAccess,
         type RepositoryRef,
@@ -88,6 +97,10 @@
     let startCommand = $state(initial.startCommand);
     let publishDir = $state(initial.publishDir ?? '');
     let autoDeploy = $state(initial.autoDeploy);
+    let rollbackCommand = $state(initial.rollbackCommand);
+    let autoRollback = $state(initial.autoRollback);
+    // El campo numérico entrega un número (o cadena vacía si se borra).
+    let deployTimeout = $state<number | string>(initial.deployTimeoutMinutes);
     let access = $state<RepositoryAccess>(initial.access);
     const accessOptions = $derived([
         { value: 'account' as const, label: t('services.deployment.accessAccount'), icon: UserRoundIcon },
@@ -112,6 +125,23 @@
         ),
     );
     const startError = $derived(hasControlChars(startCommand) ? t('services.deployment.commandInvalid') : undefined);
+    const rollbackError = $derived(
+        hasControlChars(rollbackCommand) ? t('services.deployment.commandInvalid') : undefined,
+    );
+    /** Misma regla que el agente: minutos enteros entre el mínimo y el máximo. */
+    const deployTimeoutError = $derived.by(() => {
+        const text = String(deployTimeout).trim();
+        const value = Number(text);
+        return text &&
+            Number.isInteger(value) &&
+            value >= DEPLOY_TIMEOUT_MIN_MINUTES &&
+            value <= DEPLOY_TIMEOUT_MAX_MINUTES
+            ? undefined
+            : t('services.deployment.deployTimeoutInvalid', {
+                  min: DEPLOY_TIMEOUT_MIN_MINUTES,
+                  max: DEPLOY_TIMEOUT_MAX_MINUTES,
+              });
+    });
     /** Misma regla que el agente: ruta relativa dentro del repositorio, sin `..`. */
     const publishDirError = $derived.by(() => {
         const dir = publishDir.trim().replace(/\/+$/, '');
@@ -180,7 +210,16 @@
         event.preventDefault();
         submitted = true;
         formError = undefined;
-        if (commandErrors.some(Boolean) || startError || publishDirError || branchError) return;
+        if (
+            commandErrors.some(Boolean) ||
+            startError ||
+            publishDirError ||
+            branchError ||
+            rollbackError ||
+            deployTimeoutError
+        ) {
+            return;
+        }
         let repo: RepositoryRef | null = null;
         if (repository !== NONE) {
             const [owner = '', name = ''] = repository.split('/');
@@ -195,6 +234,9 @@
                 startCommand: startCommand.trim(),
                 publishDir: publishDir.trim().replace(/\/+$/, '') || null,
                 autoDeploy,
+                rollbackCommand: rollbackCommand.trim(),
+                autoRollback,
+                deployTimeoutMinutes: Number(String(deployTimeout).trim()),
             });
             submitted = false;
         } catch (error) {
@@ -440,6 +482,46 @@
         </Input>
     </section>
 
+    <section class="section" aria-labelledby="{sectionId}-safety">
+        {@render header(
+            'safety',
+            ShieldCheckIcon,
+            t('services.deployment.sectionSafety'),
+            t('services.deployment.sectionSafetyHint'),
+        )}
+        <Switch
+            label={t('services.deployment.autoRollback')}
+            description={t('services.deployment.autoRollbackHint')}
+            bind:checked={autoRollback}
+        />
+        <Input
+            label={t('services.deployment.rollbackCommand')}
+            hint={t('services.deployment.rollbackCommandHint')}
+            placeholder={t('services.deployment.rollbackCommandPlaceholder')}
+            autocomplete="off"
+            spellcheck="false"
+            maxlength={1024}
+            error={submitted ? rollbackError : undefined}
+            bind:value={rollbackCommand}
+        >
+            {#snippet leading()}<RotateCcwIcon />{/snippet}
+        </Input>
+        <div class="timeout">
+            <Input
+                label={t('services.deployment.deployTimeout')}
+                hint={t('services.deployment.deployTimeoutHint')}
+                type="number"
+                min={DEPLOY_TIMEOUT_MIN_MINUTES}
+                max={DEPLOY_TIMEOUT_MAX_MINUTES}
+                required
+                error={submitted ? deployTimeoutError : undefined}
+                bind:value={deployTimeout}
+            >
+                {#snippet leading()}<TimerIcon />{/snippet}
+            </Input>
+        </div>
+    </section>
+
     {#if formError}<p class="alert" role="alert">{formError}</p>{/if}
 
     <div class="actions">
@@ -454,7 +536,7 @@
         gap: var(--space-6);
     }
 
-    /* Secciones separadas por un divisor: origen, ejecución y publicación. */
+    /* Secciones separadas por un divisor: origen, ejecución, publicación y seguridad. */
     .section {
         display: flex;
         flex-direction: column;
@@ -553,7 +635,8 @@
         flex-basis: min(100%, var(--layout-card-min-width));
     }
 
-    .branch {
+    .branch,
+    .timeout {
         width: min(100%, var(--layout-card-min-width));
     }
 
